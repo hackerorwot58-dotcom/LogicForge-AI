@@ -132,8 +132,8 @@ export default function Home() {
             </div>
           </div>
           <p className="mt-4 rounded-xl bg-violet-50 p-4 text-violet-800">
-            "Every expert programmer was once a beginner. Let's learn something
-            new today!"
+            &quot;Every expert programmer was once a beginner. Let&apos;s learn
+            something new today!&quot;
           </p>
         </section>
 
