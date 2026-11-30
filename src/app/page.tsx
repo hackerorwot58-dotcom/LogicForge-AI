@@ -13,6 +13,7 @@ import {
   type Level,
 } from "@/lib/learning";
 import GitHubWorkspace from "./github-workspace";
+import PythonCourse from "./python-course";
 import {
   activateBackendLearningLevel,
   connectLearningBackend,
@@ -24,6 +25,7 @@ import {
 type Screen =
   | "Dashboard"
   | "Learn"
+  | "Python Course"
   | "Logic Builder"
   | "Code Laboratory"
   | "Practice"
@@ -37,6 +39,7 @@ type Notice = { kind: "success" | "error"; text: string };
 const navigation: { name: Screen; icon: string }[] = [
   { name: "Dashboard", icon: "⌂" },
   { name: "Learn", icon: "◉" },
+  { name: "Python Course", icon: "⌘" },
   { name: "Logic Builder", icon: "⌘" },
   { name: "Code Laboratory", icon: "⌁" },
   { name: "Practice", icon: "✳" },
@@ -831,6 +834,7 @@ export default function Home() {
     switch (screen) {
       case "Dashboard": return renderDashboard();
       case "Learn": return renderLearn();
+      case "Python Course": return <PythonCourse />;
       case "Logic Builder": return renderLogicBuilder();
       case "Code Laboratory": return renderLaboratory();
       case "Practice": return renderPractice();
@@ -849,7 +853,7 @@ export default function Home() {
         <nav className="side-nav" aria-label="Main navigation">{navigation.map((item) => <button className={`nav-item ${screen === item.name ? "nav-active" : ""}`} key={item.name} onClick={() => openScreen(item.name)} aria-current={screen === item.name ? "page" : undefined}><span className="nav-icon">{item.icon}</span><span>{item.name}</span>{item.name === "Recall & Consistency" && progress.studied && !progress.successfulRecall && <i className="nav-indicator" />}{item.name === "Code Laboratory" && <span className="nav-chevron">⌄</span>}</button>)}</nav>
         <div className="sidebar-bottom"><div className="streak-card"><div className="streak-flame">✳</div><div><b>Your spark is growing!</b><span>{completedActivities} of 4 activities complete</span><div className="streak-track"><i style={{ width: `${completedActivities * 25}%` }} /></div></div></div><div className="profile-row"><div className="profile-avatar">A</div><div className="profile-name"><b>Alex Morgan</b><span>Curious learner</span></div><button className="profile-menu" aria-label="Profile menu">···</button></div><div className="local-storage-label"><i />{backendStatus === "connected" ? "FASTAPI BACKEND · SYNCED" : backendStatus === "connecting" ? "CONNECTING TO FASTAPI..." : backendStatus === "error" ? "BACKEND ERROR · LOCAL COPY ACTIVE" : "LOCAL DEMO · PROGRESS SAVED HERE"}</div></div>
       </aside>
-      <div className="main-column"><header className="topbar"><div className="breadcrumb"><span>My workspace</span><i>›</i><b>{screen}</b>{previewLevel !== null && <span className="preview-tag">PREVIEW ONLY</span>}</div><div className="topbar-actions"><button className="help-button" onClick={() => setNotice({ kind: "success", text: `Tutor and debugger features are curated local demos, not connected AI. UVE backend: ${backendStatus}.` })}><span>?</span> Help</button><button className="notification-button" aria-label="Notifications">♧<i /></button><div className="top-avatar">A</div></div></header>
+      <div className="main-column">      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><i>›</i><b>{screen}</b>{previewLevel !== null && <span className="preview-tag">PREVIEW ONLY</span>}</div><div className="topbar-actions"><button className="help-button" onClick={() => setNotice({ kind: "success", text: `Python Course includes a real OpenAI tutor when configured. Code Laboratory examples are curated local demos. UVE backend: ${backendStatus}.` })}><span>?</span> Help</button><button className="notification-button" aria-label="Notifications">♧<i /></button><div className="top-avatar">A</div></div></header>
         <div className="content-area">{previewLevel !== null && <div className="preview-banner"><span>◉</span><p><b>Preview mode · {["", "Starter World", "Hacker World", "Developer World"][previewLevel]}</b> — temporary styling only; your active level and progress are unchanged.</p><button onClick={() => { setPreviewLevel(null); setNotice({ kind: "success", text: `Back to your active Level ${store.activeLevel} world.` }); }}>Exit preview <span>×</span></button></div>}
           {backendStatus === "error" && <div role="alert" className="storage-warning">FastAPI sync failed: {backendError} Progress is currently available only in browser storage.</div>}
           {storageError && <div className="storage-warning">Progress storage is unavailable, so this session may not persist after you leave the page.</div>}

@@ -12,6 +12,26 @@ import {
   type LearningProgress,
 } from "../src/lib/learning";
 import { mapBackendProgress } from "../src/lib/learning-api";
+import { courseTracks, getCourseTopic, pythonModules } from "../src/lib/curriculum";
+
+test("Python course topics have unique IDs and cover every track and stage", () => {
+  const topics = pythonModules.flatMap((module) => module.topics);
+  const topicIds = topics.map((topic) => topic.id);
+
+  assert.ok(topics.length >= 50);
+  assert.equal(new Set(topicIds).size, topicIds.length);
+  assert.ok(pythonModules.every((module) => module.topics.length > 0));
+  assert.deepEqual(
+    [...new Set(pythonModules.map((module) => module.track))].sort(),
+    courseTracks.map((track) => track.id).sort(),
+  );
+  assert.deepEqual(
+    [...new Set(topics.map((topic) => topic.stage))].sort(),
+    ["Advanced", "Beginner", "Intermediate"],
+  );
+  assert.equal(getCourseTopic("python-and-interpreter")?.title, "Python and the interpreter");
+  assert.equal(getCourseTopic("not-a-course-topic"), undefined);
+});
 
 test("curated practice answers are valid and navigation advances across sets", () => {
   assert.equal(practiceQuestionSets.length, 6);
