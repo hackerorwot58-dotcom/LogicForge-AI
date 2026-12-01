@@ -13,6 +13,13 @@ import {
 } from "../src/lib/learning";
 import { mapBackendProgress } from "../src/lib/learning-api";
 import { courseTracks, getCourseTopic, pythonModules } from "../src/lib/curriculum";
+import {
+  isLearnerProfile,
+  isPersonalizedLearningPath,
+  isSavedLearningPlan,
+  type LearnerProfile,
+  type PersonalizedLearningPath,
+} from "../src/lib/learner-plan";
 
 test("Python course topics have unique IDs and cover every track and stage", () => {
   const topics = pythonModules.flatMap((module) => module.topics);
@@ -31,6 +38,45 @@ test("Python course topics have unique IDs and cover every track and stage", () 
   );
   assert.equal(getCourseTopic("python-and-interpreter")?.title, "Python and the interpreter");
   assert.equal(getCourseTopic("not-a-course-topic"), undefined);
+});
+
+test("saved learning plans accept only known topics and matching progress", () => {
+  const profile: LearnerProfile = {
+    nickname: "Sam",
+    experience: "Beginner",
+    goal: "automation",
+    weeklyHours: 4,
+    learningStyle: "examples",
+  };
+  const steps = pythonModules
+    .flatMap((module) => module.topics)
+    .slice(0, 8)
+    .map((topic) => ({ topicId: topic.id, reason: `Learn ${topic.title} next.` }));
+  const path: PersonalizedLearningPath = {
+    title: "Python for your goals",
+    summary: "A focused path from foundations to useful scripts.",
+    steps,
+  };
+  const plan = {
+    profile,
+    path,
+    completedTopicIds: [steps[0].topicId],
+  };
+
+  assert.equal(isLearnerProfile(profile), true);
+  assert.equal(isPersonalizedLearningPath(path), true);
+  assert.equal(isSavedLearningPlan(plan), true);
+  assert.equal(
+    isPersonalizedLearningPath({
+      ...path,
+      steps: [...steps.slice(0, 7), { topicId: "not-a-topic", reason: "Not real." }],
+    }),
+    false,
+  );
+  assert.equal(
+    isSavedLearningPlan({ ...plan, completedTopicIds: ["not-in-this-path"] }),
+    false,
+  );
 });
 
 test("curated practice answers are valid and navigation advances across sets", () => {

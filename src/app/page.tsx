@@ -12,7 +12,10 @@ import {
   type LearningStore,
   type Level,
 } from "@/lib/learning";
+import { courseTracks } from "@/lib/curriculum";
 import GitHubWorkspace from "./github-workspace";
+import LearnerOnboarding from "./learner-onboarding";
+import PersonalizedDashboard from "./personalized-dashboard";
 import PythonCourse from "./python-course";
 import {
   activateBackendLearningLevel,
@@ -21,6 +24,15 @@ import {
   updateLearningStore,
   useLearningStore,
 } from "@/lib/learning-store";
+import {
+  learningStyles,
+  studyTimeOptions,
+  type SavedLearningPlan,
+} from "@/lib/learner-plan";
+import {
+  saveLearningPlan,
+  useSavedLearningPlan,
+} from "@/lib/learner-plan-store";
 
 type Screen =
   | "Dashboard"
@@ -32,7 +44,8 @@ type Screen =
   | "GitHub"
   | "Recall & Consistency"
   | "My Progress"
-  | "Level Selection";
+  | "Level Selection"
+  | "Settings";
 type LabTab = "Visualizer" | "Code Explainer" | "AI Debugger";
 type Notice = { kind: "success" | "error"; text: string };
 
@@ -40,13 +53,10 @@ const navigation: { name: Screen; icon: string }[] = [
   { name: "Dashboard", icon: "⌂" },
   { name: "Learn", icon: "◉" },
   { name: "Python Course", icon: "⌘" },
-  { name: "Logic Builder", icon: "⌘" },
-  { name: "Code Laboratory", icon: "⌁" },
   { name: "Practice", icon: "✳" },
-  { name: "GitHub", icon: "⑂" },
   { name: "Recall & Consistency", icon: "↻" },
   { name: "My Progress", icon: "▥" },
-  { name: "Level Selection", icon: "◇" },
+  { name: "Settings", icon: "⚙" },
 ];
 
 const codeLines = [
@@ -76,7 +86,10 @@ function getPreviewLevel(store: LearningStore, screen: Screen, preview: Level | 
 
 export default function Home() {
   const { store, storageError, backendStatus, backendError } = useLearningStore();
+  const learnerPlanState = useSavedLearningPlan();
   const [screen, setScreen] = useState<Screen>("Dashboard");
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [selectedCourseTopicId, setSelectedCourseTopicId] = useState<string>();
   const [previewLevel, setPreviewLevel] = useState<Level | null>(null);
   const [labTab, setLabTab] = useState<LabTab>("Visualizer");
   const [traceIndex, setTraceIndex] = useState(0);
@@ -106,6 +119,8 @@ export default function Home() {
     (total, set) => total + set.questions.length,
     0,
   );
+  const learnerName = learnerPlanState.plan?.profile.nickname.trim() || "Learner";
+  const learnerInitial = learnerName.charAt(0).toUpperCase() || "L";
   const completedActivities = [
     progress.studied,
     progress.correctPredictions > 0,
@@ -301,6 +316,47 @@ export default function Home() {
     setNotice(null);
   }
 
+  function saveGeneratedLearningPlan(plan: SavedLearningPlan) {
+    saveLearningPlan(plan);
+    setIsEditingProfile(false);
+    setSelectedCourseTopicId(undefined);
+    setScreen("Dashboard");
+    setNotice({ kind: "success", text: "Your personalized learning path is ready." });
+  }
+
+  function openLearningPathTopic(topicId: string) {
+    setSelectedCourseTopicId(topicId);
+    openScreen("Learn");
+  }
+
+  function markLearningPathTopicComplete(topicId: string) {
+    const plan = learnerPlanState.plan;
+    if (
+      !plan ||
+      !plan.path.steps.some((step) => step.topicId === topicId) ||
+      plan.completedTopicIds.includes(topicId)
+    ) {
+      return;
+    }
+
+    try {
+      saveLearningPlan({
+        ...plan,
+        completedTopicIds: [...plan.completedTopicIds, topicId],
+      });
+      if (topicId === "for-and-range") markLoopLessonStudied();
+      setNotice({ kind: "success", text: "Lesson marked complete in your learning path." });
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text:
+          error instanceof Error
+            ? `Could not save your lesson progress: ${error.message}`
+            : "Could not save your lesson progress.",
+      });
+    }
+  }
+
   function checkPrediction() {
     if (!prediction) {
       setNotice({ kind: "error", text: "Choose an answer before checking your prediction." });
@@ -334,46 +390,6 @@ export default function Home() {
         ? "Nice prediction. You reasoned through the loop before seeing the trace."
         : "Not quite. Follow how x changes on each pass, then try another activity.",
     });
-  }
-
-  function markStudied() {
-    updateProgress((current) => ({
-      ...current,
-      progress: { ...current.progress, studied: true },
-    }));
-    void recordBackendEvidence({ kind: "lesson_studied" }).then(() =>
-      recordLevelOneAssessmentIfReady({ ...progress, studied: true }),
-    );
-    setNotice({ kind: "success", text: "Loop lesson marked studied. Lesson completion alone is not mastery." });
-  }
-
-  function checkApplication() {
-    const answer = applicationText.trim().toLowerCase();
-    const correct = answer === "13" || answer.includes("add 2") || answer.includes("increase by 2");
-    setApplicationChecked(true);
-    if (correct) {
-      updateProgress((current) => ({
-        ...current,
-        progress: {
-          ...current.progress,
-          successfulApplications: current.progress.successfulApplications + 1,
-          needsRevision: false,
-        },
-      }));
-      setNotice({ kind: "success", text: "Good reasoning. Your application evidence is recorded." });
-    } else {
-      setNotice({ kind: "error", text: "Hint: track x separately from i. Each pass adds 2 to x." });
-    }
-    const updatedProgress = correct
-      ? {
-          ...progress,
-          successfulApplications: progress.successfulApplications + 1,
-          needsRevision: false,
-        }
-      : progress;
-    void recordBackendEvidence({ kind: "application", correct }).then(() =>
-      recordLevelOneAssessmentIfReady(updatedProgress),
-    );
   }
 
   function submitRecall() {
@@ -465,104 +481,137 @@ export default function Home() {
   }
 
   function renderDashboard() {
+    const plan = learnerPlanState.plan;
+    if (!plan) return null;
     return (
-      <>
-        {renderHeader("Good morning, Alex!", "Ready to turn a little logic into a big breakthrough?")}
-        <section className="welcome-hero">
-          <div className="hero-copy">
-            <div className="hero-kicker"><span className="sparkle">✳</span> YOUR NEXT LOGIC QUEST</div>
-            <h2>Loops are just<br />repeated <em>possibilities.</em></h2>
-            <p>Trace a tiny Python loop, predict what it prints, and prove what you understand.</p>
-            <button className="button button-dark" onClick={() => openScreen("Learn")}>Continue learning <span>→</span></button>
-            <div className="hero-proof"><span className="avatar-stack"><i>J</i><i>M</i><i>A</i></span><span>Small steps. Real understanding.</span></div>
-          </div>
-          <div className="hero-art" aria-hidden="true">
-            <div className="orbit orbit-one" /><div className="orbit orbit-two" />
-            <div className="planet"><span>⟲</span></div>
-            <div className="art-card art-card-top"><b>for each idea</b><span>↻</span></div>
-            <div className="art-card art-card-bottom"><span className="mini-bars"><i /><i /><i /></span><b>keep going</b><span className="art-check">✓</span></div>
-            <span className="star star-a">✦</span><span className="star star-b">✳</span><span className="star star-c">✦</span>
-          </div>
-          <div className="hero-sticker">THINK<br />THEN CODE <span>↗</span></div>
-        </section>
-
-        <section className="metrics-grid" aria-label="Learning overview">
-          <article className="metric-card">
-            <div className="metric-top"><span className="metric-icon purple">◷</span><span className="metric-trend">YOUR JOURNEY</span></div>
-            <strong>{completedActivities}<small> / 4</small></strong><p>learning milestones</p>
-            <div className="progress-track"><span style={{ width: `${completedActivities * 25}%` }} /></div>
-          </article>
-          <article className="metric-card">
-            <div className="metric-top"><span className="metric-icon orange">✳</span><span className="metric-trend">EVIDENCE BASED</span></div>
-            <strong className="metric-state">{stateLabels[learningState]}</strong><p>loop understanding</p>
-            <div className={`state-dot state-${learningState.replaceAll(" ", "-")}`}><i />{stateLabels[learningState]}</div>
-          </article>
-          <article className="metric-card">
-            <div className="metric-top"><span className="metric-icon green">◇</span><span className="metric-trend">LEVEL STATUS</span></div>
-            <strong>Level {store.activeLevel}<small> world</small></strong><p>{levelTwoUnlocked ? "Hacker World unlocked" : "Starter World is your launchpad"}</p>
-            <button className="text-button" onClick={() => openScreen("Level Selection")}>Explore worlds <span>→</span></button>
-          </article>
-        </section>
-
-        <div className="section-title-row"><div><div className="eyebrow">PICK UP WHERE YOU LEFT OFF</div><h2>Your learning path</h2></div><button className="text-button" onClick={() => openScreen("My Progress")}>View progress <span>→</span></button></div>
-        <section className="learning-grid">
-          <article className="path-card featured-path">
-            <div className="path-icon loop-icon">↻</div><div className="path-tag">PYTHON FUNDAMENTALS <span>• 8 MIN</span></div>
-            <h3>Loops & repetition</h3><p>Make a computer repeat a set of instructions—and follow every change.</p>
-            <div className="path-bottom"><div className="mini-progress"><span style={{ width: `${progress.studied ? 100 : 16}%` }} /></div><button className="round-arrow" aria-label="Open loops lesson" onClick={() => openScreen("Learn")}>↗</button></div>
-          </article>
-          <article className="path-card logic-path">
-            <div className="path-icon logic-icon">⌘</div><div className="path-tag">THINK BEFORE YOU TYPE</div>
-            <h3>Build the logic</h3><p>Map the inputs, the repeated steps, and the result.</p>
-            <button className="path-link" onClick={() => openScreen("Logic Builder")}>Open logic builder <span>→</span></button>
-          </article>
-          <article className="path-card recall-path">
-            <div className="path-icon recall-icon">↻</div><div className="path-tag">A LITTLE LATER</div>
-            <h3>Make it stick</h3><p>Recall what you learned without looking at the answer.</p>
-            <button className="path-link" onClick={() => openScreen("Recall & Consistency")}>Start recall <span>→</span></button>
-          </article>
-        </section>
-        {renderDailyChallenge()}
-      </>
+      <PersonalizedDashboard
+        plan={plan}
+        onContinue={openLearningPathTopic}
+        onOpenCourse={() => {
+          setSelectedCourseTopicId(undefined);
+          openScreen("Python Course");
+        }}
+        onEditProfile={() => setIsEditingProfile(true)}
+      />
     );
   }
 
-  function renderDailyChallenge() {
-    return (
-      <section className="daily-card">
-        <div className="daily-badge">TODAY’S<br />TINY WIN <span>✦</span></div>
-        <div><div className="eyebrow">A 30-SECOND CHALLENGE</div><h3>What does this loop print last?</h3><p>Try a prediction before the visualizer shows you.</p></div>
-        <button className="button button-dark" onClick={() => openScreen("Practice")}>Take the challenge <span>→</span></button>
-        <div className="daily-decoration">?</div>
-      </section>
+  function markLoopLessonStudied() {
+    if (progress.studied) return;
+    updateProgress((current) => ({
+      ...current,
+      progress: { ...current.progress, studied: true },
+    }));
+    void recordBackendEvidence({ kind: "lesson_studied" }).then(() =>
+      recordLevelOneAssessmentIfReady({ ...progress, studied: true }),
     );
+    setNotice({
+      kind: "success",
+      text: "Loop lesson marked studied. Keep practicing to show understanding.",
+    });
   }
 
   function renderLearn() {
+    const plan = learnerPlanState.plan;
+    if (!plan) return null;
+    const pathTopicIds = plan.path.steps.map((step) => step.topicId);
+    const pathReasons = Object.fromEntries(
+      plan.path.steps.map((step) => [step.topicId, step.reason]),
+    );
+
+    return (
+      <PythonCourse
+        key={`guided-${selectedCourseTopicId ?? pathTopicIds[0]}`}
+        initialTopicId={selectedCourseTopicId ?? pathTopicIds[0]}
+        topicIds={pathTopicIds}
+        pathTopicIds={pathTopicIds}
+        pathReasons={pathReasons}
+        completedTopicIds={plan.completedTopicIds}
+        learningPath
+        onMarkTopicComplete={markLearningPathTopicComplete}
+      />
+    );
+  }
+
+  function renderSettings() {
+    const profile = learnerPlanState.plan?.profile;
+    const style = learningStyles.find(
+      (item) => item.id === profile?.learningStyle,
+    );
+    const studyTime = studyTimeOptions.find(
+      (item) => item.hours === profile?.weeklyHours,
+    );
+    const backendLabel =
+      backendStatus === "connected"
+        ? "Connected (shared demo learner)"
+        : backendStatus === "connecting"
+          ? "Connecting…"
+          : backendStatus === "error"
+            ? "Not connected"
+            : "Browser storage";
+
     return (
       <>
-        {renderHeader("A loop, one step at a time.", "Learn the idea, then show what you can do with it.")}
-        <div className="content-grid learn-layout">
-          <section className="panel lesson-panel">
-            <div className="panel-topline"><span className="pill pill-purple">TUTOR · PYTHON</span><span className="read-time">◷ 4 MIN READ</span></div>
-            <h2>What is a <span className="highlight-word">loop?</span></h2>
-            <p className="lesson-lead">A loop tells your computer to repeat a set of instructions—so you don’t have to write the same steps over and over.</p>
-            <div className="analogy-card"><div className="analogy-emoji">🪴</div><div><div className="eyebrow">REAL-WORLD ANALOGY</div><p>Imagine watering <strong>3 plants</strong>. You repeat the same action for each plant: water it, then move to the next.</p></div></div>
-            <div className="definition-row"><span className="definition-icon">Aa</span><p><strong>In Python</strong>, a <code>for</code> loop repeats instructions once for every item in a sequence.</p></div>
-            <div className="syntax-block"><div className="code-label"><span>THE SHAPE OF A LOOP</span><span>PYTHON</span></div><pre><code><span className="code-purple">for</span> item <span className="code-purple">in</span> sequence:<br />    <span className="code-muted"># instructions to repeat</span></code></pre></div>
-            <div className="worked-example"><div className="example-label"><span className="tiny-sun">✳</span> WORKED EXAMPLE</div><p>In our example, <code>range(3)</code> gives us three turns. Each turn adds 2 to <code>x</code> and prints the new value.</p><pre>{codeLines.join("\n")}</pre><div className="example-output"><span>OUTPUT</span><b>7　9　11</b></div></div>
-            <button className={`button ${progress.studied ? "button-soft" : "button-primary"}`} onClick={markStudied}>{progress.studied ? "✓ Lesson studied" : "Mark lesson studied"} <span>→</span></button>
-            <p className="quiet-note">Studying introduces the topic. It doesn’t count as proof of mastery.</p>
+        {renderHeader(
+          "Settings",
+          "Update your learning preferences and check how your progress is saved.",
+        )}
+        <div className="settings-grid">
+          <section className="panel settings-card">
+            <span className="eyebrow">YOUR LEARNING PROFILE</span>
+            <h2>Make the course fit you.</h2>
+            <p>
+              Your AI-generated lessons use these preferences to choose a
+              learning path and teaching style.
+            </p>
+            <dl className="settings-details">
+              <div><dt>Name</dt><dd>{profile?.nickname || "Learner"}</dd></div>
+              <div><dt>Experience</dt><dd>{profile?.experience}</dd></div>
+              <div><dt>Learning goal</dt><dd>{courseTracks.find((track) => track.id === profile?.goal)?.label}</dd></div>
+              <div><dt>Study time</dt><dd>{studyTime?.label} per week</dd></div>
+              <div><dt>Learning style</dt><dd>{style?.label}</dd></div>
+            </dl>
+            <button
+              className="button button-primary"
+              type="button"
+              onClick={() => setIsEditingProfile(true)}
+            >
+              Edit learning preferences
+            </button>
           </section>
-          <aside className="panel tutor-panel">
-            <div className="tutor-avatar">✳</div><span className="tutor-online"><i /> LOCAL DEMO TUTOR</span>
-            <h3>Let’s reason it out.</h3><p>Before you run a loop, ask: what changes each time, and what stays the same?</p>
-            <div className="hint-box"><span>💡</span><div><b>HINTS FIRST</b><p>Track <code>x</code> across each turn. The loop variable <code>i</code> counts the turns; it isn’t the value being printed.</p></div></div>
-            <div className="tutor-example"><span>TRY SAYING IT</span><p>“Start at 5. Add 2 three times. The final value is…”</p></div>
-            <div className="simulated-label">Rule-based lesson content · no external AI connected</div>
-          </aside>
+
+          <section className="panel settings-card">
+            <span className="eyebrow">CONNECTIONS</span>
+            <h2>Learning services</h2>
+            <dl className="settings-details">
+              <div><dt>Progress sync</dt><dd>{backendLabel}</dd></div>
+              <div><dt>AI lessons and tutor</dt><dd>Google Gemini</dd></div>
+            </dl>
+            <p>
+              FastAPI currently syncs one shared demo learner, not separate
+              accounts. Your learning path stays in this browser. Tutor messages
+              and recent conversation go to Google; do not include private
+              information.
+            </p>
+            <button
+              className="button button-soft"
+              type="button"
+              disabled={backendStatus === "connecting"}
+              onClick={() => {
+                void connectLearningBackend().then((connected) =>
+                  setNotice({
+                    kind: connected ? "success" : "error",
+                    text: connected
+                      ? "Shared demo progress sync is connected."
+                      : "Progress sync is unavailable. Your browser copy is still available.",
+                  }),
+                );
+              }}
+            >
+              {backendStatus === "connecting" ? "Checking connection…" : "Check progress connection"}
+            </button>
+          </section>
         </div>
-        <section className="panel application-card"><div><div className="eyebrow">YOUR TURN · UNDERSTANDING EVIDENCE</div><h3>If the loop ran one more time, what would x become?</h3><p>Explain what changes in one short sentence, or enter the value.</p></div><div className="application-form"><input aria-label="Your explanation or answer" placeholder="I think x would..." value={applicationText} onChange={(event) => { setApplicationText(event.target.value); setApplicationChecked(false); }} /><button className="button button-dark" onClick={checkApplication}>Check my thinking <span>→</span></button>{applicationChecked && <span className="inline-result">{applicationText.trim() === "13" || applicationText.toLowerCase().includes("add 2") || applicationText.toLowerCase().includes("increase by 2") ? "✓ Evidence accepted" : "Hint: 11 + 2 = 13"}</span>}</div></section>
       </>
     );
   }
@@ -834,7 +883,15 @@ export default function Home() {
     switch (screen) {
       case "Dashboard": return renderDashboard();
       case "Learn": return renderLearn();
-      case "Python Course": return <PythonCourse />;
+      case "Python Course": return (
+        <PythonCourse
+          key={selectedCourseTopicId ?? "course-catalog"}
+          initialTopicId={selectedCourseTopicId}
+          pathTopicIds={learnerPlanState.plan?.path.steps.map((step) => step.topicId) ?? []}
+          completedTopicIds={learnerPlanState.plan?.completedTopicIds ?? []}
+          onMarkTopicComplete={markLearningPathTopicComplete}
+        />
+      );
       case "Logic Builder": return renderLogicBuilder();
       case "Code Laboratory": return renderLaboratory();
       case "Practice": return renderPractice();
@@ -842,18 +899,43 @@ export default function Home() {
       case "Recall & Consistency": return renderRecall();
       case "My Progress": return renderProgress();
       case "Level Selection": return renderLevelSelection();
+      case "Settings": return renderSettings();
     }
   }
 
+  if (!learnerPlanState.ready) {
+    return (
+      <main className="onboarding-screen onboarding-loading">
+        <div className="onboarding-loading-mark">LF</div>
+        <p>Loading your learning workspace…</p>
+      </main>
+    );
+  }
+
+  if (!learnerPlanState.plan || isEditingProfile) {
+    return (
+      <LearnerOnboarding
+        initialProfile={learnerPlanState.plan?.profile}
+        storageError={learnerPlanState.error}
+        onCancel={
+          learnerPlanState.plan
+            ? () => setIsEditingProfile(false)
+            : undefined
+        }
+        onGenerated={saveGeneratedLearningPlan}
+      />
+    );
+  }
+
   return (
-    <main className={`app-shell theme-level-${currentLevel}`}>
+    <main className={`app-shell theme-redesign theme-level-${currentLevel}`}>
       <aside className="sidebar">
         <button className="brand-lockup" onClick={() => openScreen("Dashboard")} aria-label="LogicForge AI home"><span className="brand-mark">L<span>F</span></span><span className="brand-name">logicforge<span>AI</span><small>Understand the Logic.<br />Master the Code.</small></span></button>
         <div className="sidebar-label">YOUR WORKSPACE</div>
         <nav className="side-nav" aria-label="Main navigation">{navigation.map((item) => <button className={`nav-item ${screen === item.name ? "nav-active" : ""}`} key={item.name} onClick={() => openScreen(item.name)} aria-current={screen === item.name ? "page" : undefined}><span className="nav-icon">{item.icon}</span><span>{item.name}</span>{item.name === "Recall & Consistency" && progress.studied && !progress.successfulRecall && <i className="nav-indicator" />}{item.name === "Code Laboratory" && <span className="nav-chevron">⌄</span>}</button>)}</nav>
-        <div className="sidebar-bottom"><div className="streak-card"><div className="streak-flame">✳</div><div><b>Your spark is growing!</b><span>{completedActivities} of 4 activities complete</span><div className="streak-track"><i style={{ width: `${completedActivities * 25}%` }} /></div></div></div><div className="profile-row"><div className="profile-avatar">A</div><div className="profile-name"><b>Alex Morgan</b><span>Curious learner</span></div><button className="profile-menu" aria-label="Profile menu">···</button></div><div className="local-storage-label"><i />{backendStatus === "connected" ? "FASTAPI BACKEND · SYNCED" : backendStatus === "connecting" ? "CONNECTING TO FASTAPI..." : backendStatus === "error" ? "BACKEND ERROR · LOCAL COPY ACTIVE" : "LOCAL DEMO · PROGRESS SAVED HERE"}</div></div>
+        <div className="sidebar-bottom"><div className="streak-card"><div className="streak-flame">✳</div><div><b>Your spark is growing!</b><span>{completedActivities} of 4 activities complete</span><div className="streak-track"><i style={{ width: `${completedActivities * 25}%` }} /></div></div></div><div className="profile-row"><div className="profile-avatar">{learnerInitial}</div><div className="profile-name"><b>{learnerName}</b><span>{learnerPlanState.plan && courseTracks.find((track) => track.id === learnerPlanState.plan?.profile.goal)?.label}</span></div><button className="profile-menu" onClick={() => setIsEditingProfile(true)} aria-label="Edit learning profile">···</button></div><div className="local-storage-label"><i />{backendStatus === "connected" ? "FASTAPI DEMO · SHARED PROGRESS" : backendStatus === "connecting" ? "CONNECTING TO FASTAPI..." : backendStatus === "error" ? "BACKEND ERROR · LOCAL COPY ACTIVE" : "LOCAL DEMO · PROGRESS SAVED HERE"}</div></div>
       </aside>
-      <div className="main-column">      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><i>›</i><b>{screen}</b>{previewLevel !== null && <span className="preview-tag">PREVIEW ONLY</span>}</div><div className="topbar-actions"><button className="help-button" onClick={() => setNotice({ kind: "success", text: `Python Course includes a real OpenAI tutor when configured. Code Laboratory examples are curated local demos. UVE backend: ${backendStatus}.` })}><span>?</span> Help</button><button className="notification-button" aria-label="Notifications">♧<i /></button><div className="top-avatar">A</div></div></header>
+      <div className="main-column">      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><i>›</i><b>{screen}</b>{previewLevel !== null && <span className="preview-tag">PREVIEW ONLY</span>}</div><div className="topbar-actions"><button className="help-button" onClick={() => setNotice({ kind: "success", text: `Python Course tutor and personalized paths use Google Gemini when configured. Code Laboratory examples are curated local demos. UVE backend: ${backendStatus}.` })}><span>?</span> Help</button><button className="notification-button" aria-label="Notifications">♧<i /></button><div className="top-avatar">{learnerInitial}</div></div></header>
         <div className="content-area">{previewLevel !== null && <div className="preview-banner"><span>◉</span><p><b>Preview mode · {["", "Starter World", "Hacker World", "Developer World"][previewLevel]}</b> — temporary styling only; your active level and progress are unchanged.</p><button onClick={() => { setPreviewLevel(null); setNotice({ kind: "success", text: `Back to your active Level ${store.activeLevel} world.` }); }}>Exit preview <span>×</span></button></div>}
           {backendStatus === "error" && <div role="alert" className="storage-warning">FastAPI sync failed: {backendError} Progress is currently available only in browser storage.</div>}
           {storageError && <div className="storage-warning">Progress storage is unavailable, so this session may not persist after you leave the page.</div>}

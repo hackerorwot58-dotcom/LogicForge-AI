@@ -3,11 +3,14 @@
 import { useMemo, useState, type FormEvent } from "react";
 import {
   courseTracks,
+  getCourseTopic,
   pythonModules,
   type CourseStage,
   type CourseTrack,
   type CourseTopic,
 } from "@/lib/curriculum";
+import { topicLearningCycles } from "@/lib/topic-learning";
+import TopicLearningCycle from "./topic-learning-cycle";
 
 type TutorMessage = {
   role: "user" | "assistant";
@@ -17,6 +20,16 @@ type TutorMessage = {
 type TutorPayload = {
   answer?: unknown;
   error?: unknown;
+};
+
+type Props = {
+  initialTopicId?: string;
+  pathTopicIds?: string[];
+  pathReasons?: Record<string, string>;
+  topicIds?: string[];
+  completedTopicIds?: string[];
+  learningPath?: boolean;
+  onMarkTopicComplete?: (topicId: string) => void;
 };
 
 type FilterValue = "all" | CourseStage;
@@ -54,12 +67,20 @@ function isTutorPayload(value: unknown): value is TutorPayload {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export default function PythonCourse() {
+export default function PythonCourse({
+  initialTopicId,
+  pathTopicIds = [],
+  pathReasons = {},
+  topicIds,
+  completedTopicIds = [],
+  learningPath = false,
+  onMarkTopicComplete,
+}: Props) {
   const [query, setQuery] = useState("");
   const [trackFilter, setTrackFilter] = useState<TrackFilter>("all");
   const [stageFilter, setStageFilter] = useState<FilterValue>("all");
   const [selectedTopicId, setSelectedTopicId] = useState(
-    pythonModules[0]?.topics[0]?.id ?? "",
+    initialTopicId ?? pythonModules[0]?.topics[0]?.id ?? "",
   );
   const [question, setQuestion] = useState("");
   const [messagesByTopic, setMessagesByTopic] = useState<
@@ -74,6 +95,7 @@ export default function PythonCourse() {
       .filter((module) => trackFilter === "all" || module.track === trackFilter)
       .map((module) => {
         const topics = module.topics.filter((topic) => {
+          const isIncluded = !topicIds || topicIds.includes(topic.id);
           const matchesStage =
             stageFilter === "all" || topic.stage === stageFilter;
           const matchesSearch =
@@ -81,14 +103,18 @@ export default function PythonCourse() {
             module.title.toLowerCase().includes(normalizedQuery) ||
             topic.title.toLowerCase().includes(normalizedQuery) ||
             topic.summary.toLowerCase().includes(normalizedQuery);
-          return matchesStage && matchesSearch;
+          return isIncluded && matchesStage && matchesSearch;
         });
         return { ...module, topics };
       })
       .filter((module) => module.topics.length > 0);
-  }, [query, stageFilter, trackFilter]);
+  }, [query, stageFilter, topicIds, trackFilter]);
 
-  const visibleTopics = filteredModules.flatMap((module) => module.topics);
+  const visibleTopics = learningPath
+    ? pathTopicIds
+        .map((topicId) => getCourseTopic(topicId))
+        .filter((topic): topic is CourseTopic => topic !== undefined)
+    : filteredModules.flatMap((module) => module.topics);
   const selectedTopic =
     visibleTopics.find((topic) => topic.id === selectedTopicId) ??
     visibleTopics[0] ??
@@ -101,9 +127,27 @@ export default function PythonCourse() {
   const selectedTrack = courseTracks.find(
     (track) => track.id === selectedModule?.track,
   );
+  const selectedCycle = selectedTopic
+    ? topicLearningCycles.find((cycle) => cycle.topicId === selectedTopic.id)
+    : undefined;
   const messages = selectedTopic
     ? messagesByTopic[selectedTopic.id] ?? []
     : [];
+  const isPathTopic = selectedTopic
+    ? pathTopicIds.includes(selectedTopic.id)
+    : false;
+  const isTopicComplete = selectedTopic
+    ? completedTopicIds.includes(selectedTopic.id)
+    : false;
+  const pathIndex = selectedTopic
+    ? pathTopicIds.indexOf(selectedTopic.id)
+    : -1;
+  const previousPathTopic =
+    pathIndex > 0 ? getCourseTopic(pathTopicIds[pathIndex - 1]) : null;
+  const nextPathTopic =
+    pathIndex >= 0 && pathIndex + 1 < pathTopicIds.length
+      ? getCourseTopic(pathTopicIds[pathIndex + 1])
+      : null;
 
   function selectTopic(topic: CourseTopic) {
     setSelectedTopicId(topic.id);
@@ -111,16 +155,11 @@ export default function PythonCourse() {
     setError(null);
   }
 
-  async function askTutor(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function sendTutorMessage(
+    tutorQuestion: string,
+    displayQuestion = tutorQuestion,
+  ) {
     if (!selectedTopic || isSending) return;
-
-    const trimmedQuestion = question.trim();
-    if (!trimmedQuestion) {
-      setError("Type a question first.");
-      return;
-    }
-
     setIsSending(true);
     setError(null);
     setQuestion("");
@@ -131,7 +170,7 @@ export default function PythonCourse() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           topicId: selectedTopic.id,
-          question: trimmedQuestion,
+          question: tutorQuestion,
           history: messages.slice(-6),
         }),
       });
@@ -157,7 +196,7 @@ export default function PythonCourse() {
         ...current,
         [selectedTopic.id]: [
           ...(current[selectedTopic.id] ?? []),
-          { role: "user", content: trimmedQuestion },
+          { role: "user", content: displayQuestion },
           { role: "assistant", content: answer },
         ],
       }));
@@ -172,15 +211,51 @@ export default function PythonCourse() {
     }
   }
 
+  async function askTutor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedTopic || isSending) return;
+
+    const trimmedQuestion = question.trim();
+    if (!trimmedQuestion) {
+      setError("Type a question first.");
+      return;
+    }
+
+    await sendTutorMessage(trimmedQuestion);
+  }
+
+  function startGuidedLesson() {
+    if (!selectedTopic || isSending) return;
+
+    const tutorQuestion = [
+      `Teach me "${selectedTopic.title}" as if I have never written code. Be friendly and encouraging.`,
+      "Use everyday language and explain any coding word simply. Keep the whole lesson under 130 words and use these five brief sections:",
+      "1. Simple meaning: explain the idea in one sentence. Use an everyday comparison only if it helps.",
+      "2. Example: show the smallest useful Python example (no more than 4 lines). Prefer the course example if it is short.",
+      "3. Each line: explain it in one short sentence. Explain unfamiliar symbols only when needed.",
+      "4. Output: show the expected result and explain it in one sentence. Do not claim you ran the code.",
+      "5. Your turn: ask one easy question and do not show its answer.",
+      "Skip long introductions, repeated points, and technical words the learner does not need.",
+    ].join("\n");
+
+    void sendTutorMessage(
+      tutorQuestion,
+      `Teach me ${selectedTopic.title} step by step`,
+    );
+  }
+
   return (
     <section className="course-page">
       <header className="page-heading">
         <div>
-          <span className="eyebrow">PYTHON LEARNING PATH</span>
-          <h1>Learn Python step by step.</h1>
+          <span className="eyebrow">
+            {learningPath ? "YOUR PERSONALIZED LESSONS" : "PYTHON COURSE CATALOG"}
+          </span>
+          <h1>{learningPath ? "Learn one idea at a time." : "Explore the Python course."}</h1>
           <p>
-            Start with the basics, move to advanced Python, then explore
-            practical tracks. Pick a topic and ask the AI tutor for help.
+            {learningPath
+              ? "Choose a lesson in your path, then get a short, simple explanation with a small example."
+              : "Browse Python topics by stage and goal, then ask the tutor for a short, clear explanation."}
           </p>
         </div>
         <div className="course-total">
@@ -189,58 +264,89 @@ export default function PythonCourse() {
         </div>
       </header>
 
-      <div className="course-filters panel">
-        <label>
-          <span>Search topics</span>
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setQuestion("");
-              setError(null);
-            }}
-            placeholder="Try “functions” or “files”"
-            disabled={isSending}
-          />
-        </label>
-        <label>
-          <span>Learning stage</span>
-          <select
-            value={stageFilter}
-            onChange={(event) => {
-              setStageFilter(getStageFilter(event.target.value));
-              setQuestion("");
-              setError(null);
-            }}
-            disabled={isSending}
-          >
-            <option value="all">All stages</option>
-            <option value="Beginner">Beginner</option>
-            <option value="Intermediate">Intermediate</option>
-            <option value="Advanced">Advanced</option>
-          </select>
-        </label>
-        <label>
-          <span>Course track</span>
-          <select
-            value={trackFilter}
-            onChange={(event) => {
-              setTrackFilter(getTrackFilter(event.target.value));
-              setQuestion("");
-              setError(null);
-            }}
-            disabled={isSending}
-          >
-            <option value="all">All tracks</option>
-            {courseTracks.map((track) => (
-              <option value={track.id} key={track.id}>
-                {track.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      {learningPath && (
+        <div className="course-path-navigation panel">
+          <div>
+            <span className="eyebrow">YOUR COURSE PATH</span>
+            <strong>
+              Lesson {Math.max(pathIndex + 1, 1)} of {pathTopicIds.length}
+            </strong>
+          </div>
+          <div className="course-path-navigation-actions">
+            <button
+              className="button button-soft"
+              type="button"
+              disabled={!previousPathTopic || isSending}
+              onClick={() => previousPathTopic && selectTopic(previousPathTopic)}
+            >
+              ← Previous
+            </button>
+            <button
+              className="button button-soft"
+              type="button"
+              disabled={!nextPathTopic || isSending}
+              onClick={() => nextPathTopic && selectTopic(nextPathTopic)}
+            >
+              Next lesson →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!learningPath && (
+        <div className="course-filters panel">
+          <label>
+            <span>Search topics</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setQuestion("");
+                setError(null);
+              }}
+              placeholder="Try “functions” or “files”"
+              disabled={isSending}
+            />
+          </label>
+          <label>
+            <span>Learning stage</span>
+            <select
+              value={stageFilter}
+              onChange={(event) => {
+                setStageFilter(getStageFilter(event.target.value));
+                setQuestion("");
+                setError(null);
+              }}
+              disabled={isSending}
+            >
+              <option value="all">All stages</option>
+              <option value="Beginner">Beginner</option>
+              <option value="Intermediate">Intermediate</option>
+              <option value="Advanced">Advanced</option>
+            </select>
+          </label>
+          <label>
+            <span>Course track</span>
+            <select
+              value={trackFilter}
+              onChange={(event) => {
+                setTrackFilter(getTrackFilter(event.target.value));
+                setQuestion("");
+                setError(null);
+              }}
+              disabled={isSending}
+            >
+              <option value="all">All tracks</option>
+              {courseTracks.map((track) => (
+                <option value={track.id} key={track.id}>
+                  {track.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
 
       <div className="course-layout">
         <aside className="panel course-catalog" aria-label="Python course topics">
@@ -251,8 +357,30 @@ export default function PythonCourse() {
             </div>
             <span aria-hidden="true">⌄</span>
           </div>
-          {filteredModules.length === 0 ? (
+          {visibleTopics.length === 0 ? (
             <p className="course-empty">No topics match those filters.</p>
+          ) : learningPath ? (
+            <section className="course-module">
+              <h3>Your 8 lesson path</h3>
+              <p>Follow these lessons in order. You can revisit earlier topics anytime.</p>
+              <div className="course-topic-buttons">
+                {visibleTopics.map((topic, index) => (
+                  <button
+                    type="button"
+                    className={`course-topic-button ${selectedTopic?.id === topic.id ? "selected" : ""}`}
+                    key={topic.id}
+                    onClick={() => selectTopic(topic)}
+                    aria-current={selectedTopic?.id === topic.id ? "true" : undefined}
+                    disabled={isSending}
+                  >
+                    <span>{String(index + 1).padStart(2, "0")} · {topic.title}</span>
+                    <small>
+                      {completedTopicIds.includes(topic.id) ? "Done" : topic.stage}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            </section>
           ) : (
             filteredModules.map((module) => (
               <section className="course-module" key={module.id}>
@@ -287,21 +415,88 @@ export default function PythonCourse() {
               </div>
               <h2>{selectedTopic.title}</h2>
               <p>{selectedTopic.summary}</p>
+              {learningPath && pathReasons[selectedTopic.id] && (
+                <p className="course-path-reason">
+                  Why this lesson is in your path: {pathReasons[selectedTopic.id]}
+                </p>
+              )}
               <h3>After this topic, you should be able to:</h3>
               <ul>
                 {selectedTopic.goals.map((goal) => (
                   <li key={goal}>{goal}</li>
                 ))}
               </ul>
-              {selectedTopic.example && (
+              {selectedTopic.example && !selectedCycle && (
                 <div className="course-example">
                   <div className="course-example-heading">
-                    <span>SMALL EXAMPLE</span>
-                    <span>Read-only · not executed</span>
+                    <span>WORKED EXAMPLE</span>
+                    <span>Ask the tutor to explain each line</span>
                   </div>
                   <pre>
                     <code>{selectedTopic.example}</code>
                   </pre>
+                </div>
+              )}
+              {selectedCycle ? (
+                <TopicLearningCycle
+                  key={selectedCycle.topicId}
+                  cycle={selectedCycle}
+                  onComplete={
+                    isPathTopic && onMarkTopicComplete
+                      ? () => onMarkTopicComplete(selectedCycle.topicId)
+                      : undefined
+                  }
+                />
+              ) : (
+                <div className="course-guided-lesson">
+                  <div>
+                    <span className="eyebrow">GUIDED LEARNING</span>
+                    <p>
+                      No coding experience needed. Get a friendly, short
+                      explanation, a tiny example, and one quick question.
+                    </p>
+                  </div>
+                  <button
+                    className="button button-primary"
+                    type="button"
+                    disabled={isSending}
+                    onClick={startGuidedLesson}
+                  >
+                    {isSending ? "Preparing your lesson…" : "Teach me this topic"}
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              )}
+              {selectedTopic &&
+                isPathTopic &&
+                onMarkTopicComplete &&
+                !selectedCycle && (
+                <div className="course-path-completion">
+                  <span>
+                    {isTopicComplete
+                      ? "This topic is complete in your learning path."
+                      : "Finished the lesson and ready to move on?"}
+                  </span>
+                  <div className="course-path-actions">
+                    <button
+                      className="button button-primary"
+                      type="button"
+                      disabled={isTopicComplete}
+                      onClick={() => onMarkTopicComplete(selectedTopic.id)}
+                    >
+                      {isTopicComplete ? "Completed ✓" : "Mark topic complete"}
+                    </button>
+                    {learningPath && (
+                      <button
+                        className="button button-soft"
+                        type="button"
+                        disabled={!nextPathTopic || isSending}
+                        onClick={() => nextPathTopic && selectTopic(nextPathTopic)}
+                      >
+                        {nextPathTopic ? "Next lesson →" : "Path complete"}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </article>
@@ -321,14 +516,15 @@ export default function PythonCourse() {
               </div>
             </div>
             <p className="course-tutor-note">
-              The tutor uses the OpenAI API and this topic&apos;s learning goals.
-              Your question is sent to OpenAI. Don&apos;t include passwords or
-              private information.
+              The tutor explains Python for people new to coding, using everyday
+              words and small examples. Your topic and question are sent to Google.
+              Free-tier prompts may be used to improve Google products; don&apos;t
+              include passwords or private information.
             </p>
             <div className="course-chat" aria-live="polite">
               {messages.length === 0 ? (
                 <p className="course-chat-empty">
-                  Ask for a simple explanation, an example, or a hint.
+                  Ask about this topic, even if you have never written code before.
                 </p>
               ) : (
                 messages.map((message, index) => (
@@ -353,14 +549,14 @@ export default function PythonCourse() {
               </p>
             )}
             <form className="course-tutor-form" onSubmit={askTutor}>
-              <label htmlFor="course-tutor-question">Your question</label>
+              <label htmlFor="course-tutor-question">Your question or answer</label>
               <textarea
                 id="course-tutor-question"
                 value={question}
                 onChange={(event) => setQuestion(event.target.value)}
                 maxLength={1200}
                 rows={3}
-                placeholder="What would you like to understand?"
+                placeholder="Ask a question or answer the tutor's check question."
                 disabled={isSending || !selectedTopic}
               />
               <div className="course-tutor-footer">
@@ -370,7 +566,7 @@ export default function PythonCourse() {
                   className="button button-primary"
                   disabled={isSending || !selectedTopic || !question.trim()}
                 >
-                  {isSending ? "Waiting for tutor…" : "Ask tutor"}
+                  {isSending ? "Waiting for tutor…" : "Send to tutor"}
                 </button>
               </div>
             </form>
